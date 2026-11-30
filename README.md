@@ -5,7 +5,7 @@ A small web app for writing down what you spend and seeing the total.
 Final individual project for CMPS 510, Principles and Concepts of Software
 Engineering, Bay Atlantic University. Project 12 from the course catalogue.
 
-**Live app:** https://YOUR-USERNAME.github.io/expense-list/
+**Live app:** https://mauriciogianlucca.github.io/expense-list/
 
 ![Screenshot of the Expense List app](Screenshots.png)
 
