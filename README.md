@@ -7,7 +7,7 @@ Engineering, Bay Atlantic University. Project 12 from the course catalogue.
 
 **Live app:** https://YOUR-USERNAME.github.io/expense-list/
 
-![Screenshot of the Expense List app](screenshot.png)
+![Screenshot of the Expense List app](Screenshots.png)
 
 ---
 
