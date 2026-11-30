@@ -1,243 +1,171 @@
 /* ============================================================
-   storage.js  -  remembering the list between visits
+   domain.js  -  the rules of the app
    ------------------------------------------------------------
-   The only file that talks to localStorage. If this app ever
-   moved to a real server, this is the single file that would be
-   rewritten. Nothing else knows where the data lives.
+   This file holds every decision about what is valid and what
+   the numbers mean. It never touches the screen and it never
+   touches storage, so it can be read, tested and explained on
+   its own.
 
-   Every call is wrapped in try/catch because localStorage is not
-   guaranteed. In a private window, with site data blocked, or
-   when the quota is full, it throws. An app that crashes in a
-   private window is a broken app, so a failed read returns an
-   empty list and a failed write returns false.
+   Money is kept as whole cents (an integer), never as a decimal
+   number. 0.1 + 0.2 in JavaScript is 0.30000000000000004, so a
+   list of decimal amounts drifts away from the real total. 1 + 2
+   cents is always 3 cents.
    ============================================================ */
 
-const ExpenseStorage = (function () {
+const ExpenseDomain = (function () {
 
-  // The version suffix means a future change to the record shape
-  // can use a new key instead of choking on old data.
-  const KEY = "expense-list.v1";
-
-  /**
-   * Read the saved list.
-   * Always returns an array, even when storage is unavailable or
-   * the stored text is damaged.
-   */
-  function load() {
-    try {
-      const raw = localStorage.getItem(KEY);
-      if (!raw) {
-        return [];
-      }
-
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) {
-        return [];
-      }
-
-      // Anything that does not look like an expense is dropped
-      // rather than allowed to break the rest of the app.
-      return parsed.filter(isValidRecord);
-
-    } catch (error) {
-      return [];
-    }
-  }
-
-  /**
-   * Save the list. Returns true if it was written, false if the
-   * browser refused.
-   */
-  function save(expenses) {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(expenses));
-      return true;
-    } catch (error) {
-      return false;
-    }
-  }
-
-  /**
-   * Forget everything this app has stored.
-   */
-  function clear() {
-    try {
-      localStorage.removeItem(KEY);
-      return true;
-    } catch (error) {
-      return false;
-    }
-  }
-
-  /**
-   * A stored record is only usable if it has an id, a text name
-   * and a whole number of cents.
-   */
-  function isValidRecord(record) {
-    return record !== null
-      && typeof record === "object"
-      && record.id !== undefined
-      && typeof record.name === "string"
-      && Number.isFinite(Number(record.amountCents));
-  }
-
-  return {
-    load: load,
-    save: save,
-    clear: clear,
-    KEY: KEY
+  // Every rejection the domain can return, with the sentence the
+  // user should see. Keeping them in one place means the message
+  // and the code can never disagree.
+  const MESSAGES = {
+    NAME_REQUIRED:    "Enter a name for the expense.",
+    NAME_TOO_LONG:    "Keep the name under 60 characters.",
+    AMOUNT_REQUIRED:  "Enter an amount.",
+    AMOUNT_INVALID:   "Enter a positive number with at most two decimals, like 12.50.",
+    AMOUNT_ZERO:      "The amount must be greater than zero.",
+    AMOUNT_TOO_LARGE: "That amount is too large."
   };
 
-})();
+  const MAX_NAME_LENGTH = 60;
+  const MAX_CENTS = 99999999; // $999,999.99
 
-/* ============================================================
-   ui.js  -  the screen
-   ------------------------------------------------------------
-   The only file that touches the DOM. It reads what the user
-   typed, asks domain.js whether it is valid, asks storage.js to
-   remember the result, and redraws.
+  /**
+   * Turn what the user typed into whole cents.
+   * Returns { ok: true, cents } or { ok: false, code, message }.
+   * It never throws. An invalid amount is a return value, not an
+   * exception, so the caller handles both outcomes the same way.
+   */
+  function parseAmount(raw) {
+    const text = String(raw == null ? "" : raw).trim();
 
-   It contains no rules of its own. If you want to know what
-   counts as a valid amount, the answer is in domain.js, not
-   here.
-   ============================================================ */
-
-(function () {
-  "use strict";
-
-  // ---- the elements we work with -------------------------------
-  const form        = document.getElementById("expense-form");
-  const nameInput   = document.getElementById("expense-name");
-  const amountInput = document.getElementById("expense-amount");
-  const errorBox    = document.getElementById("form-error");
-  const listBox     = document.getElementById("expense-list");
-  const emptyBox    = document.getElementById("empty-state");
-  const totalBox    = document.getElementById("total-value");
-  const countBox    = document.getElementById("total-count");
-
-  // ---- the one piece of state ----------------------------------
-  // Loaded once at startup, kept in memory while the page is
-  // open, and written back to storage after every change.
-  let expenses = ExpenseStorage.load();
-
-  // ---- drawing -------------------------------------------------
-
-  function render() {
-    // Empty the list and rebuild it. The list is small, so the
-    // simplest correct approach is the right one.
-    listBox.textContent = "";
-
-    expenses.forEach(function (expense) {
-      listBox.appendChild(buildRow(expense));
-    });
-
-    emptyBox.hidden = expenses.length > 0;
-
-    totalBox.textContent = ExpenseDomain.formatMoney(
-      ExpenseDomain.totalCents(expenses)
-    );
-
-    countBox.textContent = describeCount(expenses.length);
-  }
-
-  function buildRow(expense) {
-    const row = document.createElement("li");
-    row.className = "list__item";
-
-    const name = document.createElement("span");
-    name.className = "list__name";
-    // textContent, never innerHTML. The name came from the user,
-    // and innerHTML would run any HTML or script inside it.
-    name.textContent = expense.name;
-
-    const amount = document.createElement("span");
-    amount.className = "list__amount";
-    amount.textContent = ExpenseDomain.formatMoney(expense.amountCents);
-
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "btn btn--delete";
-    remove.textContent = "Delete";
-    // A screen reader hears "Delete Coffee" instead of fifteen
-    // buttons that all say "Delete".
-    remove.setAttribute("aria-label", "Delete " + expense.name);
-    remove.addEventListener("click", function () {
-      deleteExpense(expense.id);
-    });
-
-    row.appendChild(name);
-    row.appendChild(amount);
-    row.appendChild(remove);
-    return row;
-  }
-
-  function describeCount(count) {
-    if (count === 0) return "No expenses yet";
-    if (count === 1) return "1 expense";
-    return count + " expenses";
-  }
-
-  function showError(message) {
-    errorBox.textContent = message;
-    errorBox.hidden = !message;
-  }
-
-  // ---- the three things the user can do -------------------------
-
-  function addExpense(nameValue, amountValue) {
-    const result = ExpenseDomain.createExpense(nameValue, amountValue, expenses);
-
-    // The domain never throws. It returns ok: false instead, so
-    // a rejection is handled here in the same shape as a success.
-    if (!result.ok) {
-      showError(result.message);
-      return;
+    if (text === "") {
+      return fail("AMOUNT_REQUIRED");
     }
 
-    expenses = expenses.concat([result.expense]);
-    persist();
-    showError("");
-    render();
-
-    form.reset();
-    nameInput.focus();
-  }
-
-  function deleteExpense(id) {
-    expenses = ExpenseDomain.removeById(expenses, id);
-    persist();
-    render();
-  }
-
-  function persist() {
-    const saved = ExpenseStorage.save(expenses);
-    if (!saved) {
-      showError("This browser would not save the list, so it will "
-              + "be lost when the page closes.");
+    // Digits, optionally followed by a dot and one or two digits.
+    // This rejects negatives, letters, "1.234" and "1.2.3" at once.
+    if (!/^\d+(\.\d{1,2})?$/.test(text)) {
+      return fail("AMOUNT_INVALID");
     }
+
+    const parts = text.split(".");
+    const whole = Number(parts[0]);
+    const fraction = Number(((parts[1] || "") + "00").slice(0, 2));
+    const cents = whole * 100 + fraction;
+
+    if (cents <= 0) {
+      return fail("AMOUNT_ZERO");
+    }
+    if (cents > MAX_CENTS) {
+      return fail("AMOUNT_TOO_LARGE");
+    }
+
+    return { ok: true, cents: cents };
   }
 
-  // ---- wiring ---------------------------------------------------
+  /**
+   * Clean up a name: trim the ends and collapse runs of spaces.
+   */
+  function cleanName(raw) {
+    return String(raw == null ? "" : raw).trim().replace(/\s+/g, " ");
+  }
 
-  form.addEventListener("submit", function (event) {
-    // The form has no server to post to, so the default page
-    // reload has to be stopped.
-    event.preventDefault();
-    addExpense(nameInput.value, amountInput.value);
-  });
+  /**
+   * Build a new expense record from raw form input.
+   * Returns { ok: true, expense } or { ok: false, code, message }.
+   */
+  function createExpense(nameRaw, amountRaw, existingExpenses) {
+    const name = cleanName(nameRaw);
 
-  // Clear a stale error as soon as the user starts fixing it.
-  [nameInput, amountInput].forEach(function (input) {
-    input.addEventListener("input", function () {
-      if (errorBox.textContent) {
-        showError("");
+    if (name === "") {
+      return fail("NAME_REQUIRED");
+    }
+    if (name.length > MAX_NAME_LENGTH) {
+      return fail("NAME_TOO_LONG");
+    }
+
+    const amount = parseAmount(amountRaw);
+    if (!amount.ok) {
+      return amount;
+    }
+
+    return {
+      ok: true,
+      expense: {
+        id: nextId(existingExpenses || []),
+        name: name,
+        amountCents: amount.cents,
+        createdAt: new Date().toISOString()
       }
+    };
+  }
+
+  /**
+   * The next free id: one above the highest id currently in use.
+   * Ids stay unique even after items in the middle are deleted.
+   */
+  function nextId(expenses) {
+    let highest = 0;
+    for (let i = 0; i < expenses.length; i++) {
+      const value = Number(expenses[i].id);
+      if (Number.isFinite(value) && value > highest) {
+        highest = value;
+      }
+    }
+    return highest + 1;
+  }
+
+  /**
+   * Add up every amount. Integers in, integer out, no drift.
+   */
+  function totalCents(expenses) {
+    let total = 0;
+    for (let i = 0; i < expenses.length; i++) {
+      const value = Number(expenses[i].amountCents);
+      if (Number.isFinite(value)) {
+        total += value;
+      }
+    }
+    return total;
+  }
+
+  /**
+   * Return a new list without the given id.
+   * The original list is left untouched, so the caller always
+   * knows which version of the data it is holding.
+   */
+  function removeById(expenses, id) {
+    return expenses.filter(function (expense) {
+      return String(expense.id) !== String(id);
     });
-  });
+  }
 
-  // ---- start ----------------------------------------------------
+  /**
+   * Turn whole cents back into something a person reads.
+   * 450 becomes "$4.50", 120000 becomes "$1,200.00".
+   */
+  function formatMoney(cents) {
+    const value = Number.isFinite(Number(cents)) ? Number(cents) : 0;
+    const sign = value < 0 ? "-" : "";
+    const absolute = Math.abs(value);
+    const dollars = Math.floor(absolute / 100).toLocaleString("en-US");
+    const remainder = String(absolute % 100).padStart(2, "0");
+    return sign + "$" + dollars + "." + remainder;
+  }
 
-  showError("");
-  render();
+  function fail(code) {
+    return { ok: false, code: code, message: MESSAGES[code] };
+  }
+
+  // Only these names are visible outside the file. Everything
+  // else above stays private to it.
+  return {
+    parseAmount: parseAmount,
+    createExpense: createExpense,
+    totalCents: totalCents,
+    removeById: removeById,
+    formatMoney: formatMoney,
+    MESSAGES: MESSAGES
+  };
 
 })();
